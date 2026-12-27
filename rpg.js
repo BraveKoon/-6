@@ -1037,6 +1037,12 @@ function attach(io, { auth, accounts, store }) {
   };
   const evtRank = (E) => { const list = [...E.contrib.entries()].filter(([u]) => u !== ADMIN_ID).sort((a, b) => b[1] - a[1]); const total = list.reduce((a, x) => a + x[1], 0) || 1; return list.slice(0, 40).map(([u, c]) => [u, E.names.get(u) || '?', Math.round(c / total * 1000) / 10]); };
   const EVT_MS = 12 * 60e3; // 한 판은 최대 12분
+  // ===== 황금 돼지 이벤트: 관리자가 열면 모든 채널의 평화의 마을에 나타난다 (위치는 씨앗과 시간으로 화면마다 똑같이 계산) =====
+  const PIG = { t0: 0, dur: 0, seed: 1 };
+  const pigOn = () => PIG.dur > 0 && Date.now() - PIG.t0 < PIG.dur * 1000;
+  const pigInfo = () => ({ on: 1, t: Date.now() - PIG.t0, dur: PIG.dur, seed: PIG.seed });
+  const pigStart = (s) => { if (pigOn()) return; PIG.t0 = Date.now(); PIG.dur = s; PIG.seed = 1 + Math.floor(Math.random() * 2e9); ns.emit('pig', { ...pigInfo(), intro: 1 }); };
+  const pigStop = () => { if (!pigOn()) return; PIG.dur = 0; ns.emit('pig', { on: 0, stop: 1 }); };
   setInterval(() => {
     const d = kstNow(), h = d.getUTCHours(), m = d.getUTCMinutes(), day = d.toISOString().slice(0, 10);
     if (h === 22 && m === 59 && EVTW.warned !== day + ':a') { EVTW.warned = day + ':a'; ns.emit('tr:msg', '⏰ 곧 밤 11시! 평화의 마을에 거대 슬라임이 나타나요 (서버 이벤트)'); }
@@ -1454,6 +1460,7 @@ function attach(io, { auth, accounts, store }) {
       else if (d.k === 'pvend') { if (String(socket.data.map || '').startsWith('arena')) socket.to('m:' + m).emit('ev', { k: 'pvend', from: uid }); } // 결투: 내가 졌다
       else if (d.k === 'sk') { d.from = uid; socket.to('m:' + m).volatile.emit('ev', d); } // 다른 사람에게 내 스킬 연출 보여주기
       else if (d.k === 'bf') { if (amHost()) socket.to('m:' + m).emit('ev', d); } // 보스 예고 표시·피하기 버튼을 같은 맵 사람들에게
+      else if (d.k === 'pg') { if (pigOn() && socket.data.map === 'village') socket.to('m:' + m).volatile.emit('ev', { k: 'pg' }); } // 황금 돼지를 때림 → 다른 사람 화면에서도 흔들리게
       else if (d.k === 'gr') { socket.to('m:' + m).volatile.emit('ev', d); }
       else if (d.k === 'skd') { socket.to('m:' + m).emit('ev', { k: 'skd', on: d.on ? 1 : 0, a: Math.max(-7, Math.min(7, +d.a || 0)), from: uid }); } // 픽시 스키딩 (자국·소리) // 마을 할머니 추격 장면 공유
       else if (d.k === 'bd') { if (uid === ADMIN_ID) return; socket.to('m:' + m).emit('ev', { k: 'bd', id: d.id, v: +d.v || 0, from: uid }); } // 보스 기여도(내가 넣은 피해) 공유 (관리자는 빼기)
@@ -1598,6 +1605,8 @@ function attach(io, { auth, accounts, store }) {
       socket.emit('tr:msg', ((t.data.p && t.data.p[1]) || '상대') + ' 님을 감옥에 가뒀어요 (30초)');
     });
     { const E = evtOf(socket.data.ch); if (E.on) socket.emit('evt', { on: 1, stage: E.stage }); }
+    if (pigOn()) socket.emit('pig', pigInfo());
+    socket.on('evt:pig', (d) => { if (uid !== ADMIN_ID) return; const s = Math.round(+(d && d.s) || 0); if (s > 0) pigStart(Math.max(10, Math.min(600, s))); else pigStop(); }); // 황금 돼지: 관리자만 열고 닫는다
     socket.on('evt:dmg', (v) => { // 이벤트 슬라임에게 준 피해 (기여도)
       const E = evtOf(socket.data.ch); if (!E.on || socket.data.map !== 'village') return; const now = Date.now(); if (now - (socket.data.evdT || 0) < 700) return; socket.data.evdT = now;
       const n = Math.max(0, Math.min(2e7, Number(v) || 0)); if (!n) return; E.contrib.set(uid, (E.contrib.get(uid) || 0) + n); E.names.set(uid, (socket.data.p && socket.data.p[1]) || socket.data.nick || '?');
