@@ -1628,12 +1628,12 @@ function attach(io, { auth, accounts, store }) {
       socket.to('m:' + socket.data.room).emit('rock', { i, ms: ROCK_MS, by: uid });
     });
     socket.on('admin:spawn', (d) => { // 관리자: /드래곤 — 지금 있는 맵의 방장에게 드래곤을 소환하게 한다
-      const NM = { dragon: '🐉 관리자가 화염 드래곤을 소환했다!!', titan: '🗿 관리자가 태고의 골렘을 시험 소환했다!!', fallen: '🪽 관리자가 타락천사를 시험 소환했다!!' };
-      if (uid !== ADMIN_ID || !d || !NM[d.t]) return; const m = socket.data.room; if (!m) return;
+      const NM = { lich: '리치 모르간', leviathan: '레비아탄', dragon: '화염 드래곤', anubis: '아누비스', yeti: '예티', spider: '거대 거미 아라크네', raidboss: '심연의 군주', tiger: '백호', titan: '태고의 골렘', fangel: '타락한 수호자', cerb: '케르베로스', fallen: '타락천사', orbis: '오르비스', neva: '서리 여제 네바', iris: '프리즘의 여왕 이리스', nbclock: '태엽 거인', nbmush: '버섯 대왕', nbship: '유령선', nbturt: '용암 거북', nbfox: '구미호' };
+      if (uid !== ADMIN_ID || !d || typeof d.t !== 'string' || (d.t !== 'clear' && !Object.prototype.hasOwnProperty.call(NM, d.t))) return; const m = socket.data.room; if (!m) return;
       if (!socket.data.idle) pickHost(m, uid); // 관리자가 소환하면 관리자가 방장이 되어 그 몬스터를 직접 맡는다
       const h = byUid.get(hosts.get(m)); const tgt = h && h.data.room === m ? h : socket;
       setTimeout(() => tgt.emit('admin:spawn', { t: d.t, m: baseOf(m), x: Math.round(num(d.x, 0, 200000)), y: Math.round(num(d.y, 0, 200000)) }), 400);
-      ns.to('m:' + m).emit('tr:msg', NM[d.t]);
+      ns.to('m:' + m).emit('tr:msg', d.t === 'clear' ? '관리자가 소환한 보스를 돌려보냈어요' : '관리자가 보스 「' + NM[d.t] + '」 소환!');
     });
     socket.on('evt:admin', (d) => { if (uid !== ADMIN_ID) return; const ch = socket.data.ch; if (d === 'start' && !evtOf(ch).on) evtStart(ch); if (d === 'stop') evtEnd(ch, false); }); // 관리자 테스트용
     socket.on('ann', (t) => {
