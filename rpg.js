@@ -10,6 +10,24 @@ const PAGES = (process.env.RPG_PAGES || 'https://skmoon8603-cloud.github.io/doba
 const ORIGINS = (process.env.RPG_ORIGINS || 'https://skmoon8603-cloud.github.io').split(',').map((s) => s.trim()).filter(Boolean);
 const MAX_SAVE = 600000; // 예전 24000 은 가방이 큰 캐릭터의 저장을 조용히 거절해서 레벨이 되돌아갔다
 const ADMIN_ID = process.env.ADMIN_ID || 'u-skmoon'; // 관리자 계정 (RPG에서 관리자 보상을 받는다)
+// 추가 관리자: 관리자 기능만 쓸 수 있다 (레벨·골드·아이템·저장 규칙은 보통 유저와 같다). 처음 켜질 때 한 번만 찾아서 계정 번호로 묶어 두므로, 나중에 같은 닉네임을 써도 관리자가 되지 않는다
+const SUB = { nick: 'genius 개발자', until: Date.parse('2026-12-28T23:16:00+09:00'), doc: '__rpgadm2', id: '', p: null };
+const isAdm = (uid) => uid === ADMIN_ID || (!!SUB.id && uid === SUB.id);
+function subLoad(store, note) {
+  if (SUB.p || !store) return SUB.p;
+  SUB.p = (async () => {
+    const d = await store.get(SUB.doc); if (d) { SUB.id = d.uid || ''; return; }
+    const nm = (x) => String(x || '').normalize('NFC').toLowerCase().replace(/\s+/g, ''), want = nm(SUB.nick), all = await store.listAll();
+    const acc = all.filter((a) => a && typeof a.id === 'string' && !a.id.startsWith('__') && a.id !== ADMIN_ID && (+a.created || 0) < SUB.until);
+    let hit = acc.filter((a) => nm(a.nickSet && a.nick ? a.nick : a.id.startsWith('u-') ? a.id.slice(2) : a.nick) === want && (+a.nickAt || 0) < SUB.until).map((a) => a.id);
+    if (!hit.length) { const ok = new Set(acc.map((a) => a.id)); hit = all.filter((x) => x && typeof x.id === 'string' && x.id.startsWith('__rpg:') && ok.has(x.uid) && x.save && nm(x.save.name) === want).map((x) => x.uid); }
+    const uid = hit.length === 1 ? hit[0] : '';
+    await store.txn([SUB.doc], (m) => { m[SUB.doc] = { id: SUB.doc, uid, t: Date.now() }; }); SUB.id = uid;
+    console.log('[rpg] 추가 관리자', uid ? '찾음' : '못 찾음 ' + hit.length);
+    if (note) note(uid, hit.length);
+  })().catch((e) => { SUB.p = null; console.error('[rpg] 추가 관리자 확인 실패', e.message); });
+  return SUB.p;
+}
 const AWK_OPEN = true; // 스킬 각성: 모두 사용 (index.html 의 AWK_OPEN 과 함께)
 const docId = (uid) => '__rpg:' + uid;
 const REPORT_ID = '__rpgreports';
@@ -158,7 +176,7 @@ const SCHOOL = { doc: '__school', on: true, allow: [], start: 9 * 60, ends: { 1:
 async function schoolLoad(store) { if (SCHOOL.loaded || !store) return; SCHOOL.loaded = true; try { const d = await store.get(SCHOOL.doc); if (d) { SCHOOL.on = d.on !== false; SCHOOL.allow = Array.isArray(d.allow) ? d.allow : []; } } catch (e) {} }
 function schoolNow(t = Date.now()) { const d = new Date(t + 9 * 3600e3), wd = d.getUTCDay(), m = d.getUTCHours() * 60 + d.getUTCMinutes(), end = SCHOOL.ends[wd]; if (process.env.SCHOOL_FORCE) return { lock: true, end: '15:00' }; // 테스트용
   return { lock: !!end && m >= SCHOOL.start && m < end, end: end ? String(Math.floor(end / 60)).padStart(2, '0') + ':' + String(end % 60).padStart(2, '0') : '' }; }
-function schoolBlocked(uid) { if (!SCHOOL.on || uid === ADMIN_ID || SCHOOL.allow.some((a) => a.id === uid)) return null; const n = schoolNow(); return n.lock ? n.end : null; }
+function schoolBlocked(uid) { if (!SCHOOL.on || isAdm(uid) || SCHOOL.allow.some((a) => a.id === uid)) return null; const n = schoolNow(); return n.lock ? n.end : null; }
 const SCHOOLGRACE = { t: 0 }; // 잠금이 시작된 직후 잠깐은 마지막 저장을 받아 준다
 
 /** REST + 화면 제공 */
@@ -185,6 +203,12 @@ function http(app, { store, auth, accounts }) {
   };
   app.use(['/api/rpg', '/api/register', '/api/signin'], cors);
 
+  const subNote = async (uid, n) => {
+    let a = null, d = null; try { if (uid) { a = await accounts.get(uid); d = await store.get(docId(uid)); } } catch (e) {}
+    const sv = (d && d.save) || {}, msg = uid ? `추가 관리자 등록: 닉네임 ${a ? a.nick : '?'} · 캐릭터 ${cleanName(sv.name) || '?'} · Lv${+sv.lv || '?'}` : `추가 관리자 「${SUB.nick}」 계정을 ${n ? n + '개 찾아서 정하지 못했어요' : '못 찾았어요'}`;
+    alertAdd([{ u: uid || '', n: a ? a.nick : SUB.nick, k: 'adm2', msg, t: Date.now() }]).catch(() => {});
+  };
+  if (store) subLoad(store, subNote);
   const who = (req) => { const h = req.headers.authorization || ''; const s = auth.verifySession(h.startsWith('Bearer ') ? h.slice(7) : ''); return s ? s.uid : null; };
   const wrap = (fn) => async (req, res) => {
     try {
@@ -192,7 +216,7 @@ function http(app, { store, auth, accounts }) {
       if (limited('rpg:' + req.ip, 90, 10000)) return res.status(429).json({ error: 'too_many_requests' });
       const uid = who(req);
       if (!uid) return res.status(401).json({ error: 'unauthorized' });
-      if (store) { await sancLoad(store); if (banLeft(uid) && !/delete/.test(req.path)) return res.status(403).json({ error: 'banned', left: leftTxt(banLeft(uid)) }); }
+      if (store) { await subLoad(store, subNote); await sancLoad(store); if (banLeft(uid) && !/delete/.test(req.path)) return res.status(403).json({ error: 'banned', left: leftTxt(banLeft(uid)) }); }
       if (store && /^\/api\/rpg\/save/.test(req.originalUrl || req.path)) { await schoolLoad(store); const se = schoolBlocked(uid); if (se && !(req.method === 'POST' && Date.now() - SCHOOLGRACE.t < 180e3)) return res.status(403).json({ error: 'school', end: se }); }
       const r = await fn(req, uid);
       res.status(r.status || 200).json(r.body);
@@ -208,7 +232,7 @@ function http(app, { store, auth, accounts }) {
     const created = Number((await store.get(uid).catch(() => null) || {}).created) || 0;
     const grants = GRANTS.filter((g) => ((g.admin && uid === ADMIN_ID) || (g.nick && g.nick === a.nick) || (g.nickHas && String(a.nick || '').includes(g.nickHas) && created && created < (g.madeBefore || 0)) || (g.name && d && d.save && d.save.name === g.name) || (g.uidSet && g.uidSet.has(uid)) || (g.wjh && uid !== ADMIN_ID && hasWjh(d && d.save, got.done))) && !got.done.includes(g.id) && !(g.unless && got.done.includes(g.unless)) && (!g.requires || got.done.includes(g.requires))).map((g) => ({ id: g.id, lv: g.lv, title: g.title, setLv: g.setLv, lvAdd: g.lvAdd, sp: g.sp, ap: g.ap, spDown: g.spDown, apDown: g.apDown, goldMul: g.goldMul, goldAdd: g.goldAdd, setGold: g.setGold, setDep: g.setDep, aqClear: g.aqClear, lockTitle: g.lockTitle, setMats: g.setMats, item: g.item, setCls: g.setCls, setJob: g.setJob, recalc: g.recalc, cons: g.cons, mats: g.mats, clearDebt: g.clearDebt, pet: g.pet, petTake: g.petTake, house: g.house }));
     for (const g of (got.gifts || [])) if (!got.done.includes(g.id)) grants.push(g); // 관리자 탭에서 보낸 지급
-    return { body: { id: uid, admin: uid === ADMIN_ID, grants, nick: a.nick, save: d ? d.save : null, t: d ? d.t : 0, now: Date.now() } };
+    return { body: { id: uid, admin: uid === ADMIN_ID, admin2: uid !== ADMIN_ID && isAdm(uid), grants, nick: a.nick, save: d ? d.save : null, t: d ? d.t : 0, now: Date.now() } };
   }));
   app.post('/api/rpg/save', wrap(async (req, uid) => {
     const save = req.body && req.body.save;
@@ -365,7 +389,7 @@ function http(app, { store, auth, accounts }) {
     if (done.length) alertAdd(done.map((q) => ({ u: q.u, n: q.n, k: 'landx', msg: q.msg, t: Date.now() }))).catch(() => {});
     console.log('[rpg] 밭 돌려주기', done.length, '명');
   } catch (e) { console.error('[rpg] 밭 돌려주기 실패', e && e.message); } }, 20000);
-  app.get('/api/rpg/admin/landx', wrap(async (req, uid) => { if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } }; const d = await store.get(LSZ).catch(() => null); return { body: { list: (d && d.list) || [] } }; }));
+  app.get('/api/rpg/admin/landx', wrap(async (req, uid) => { if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } }; const d = await store.get(LSZ).catch(() => null); return { body: { list: (d && d.list) || [] } }; }));
   // ===== 의심 기록: 저장할 때 이전 저장과 비교해서 말이 안 되게 늘어난 값을 잡는다 =====
   const ALD = '__alerts', alertLast = new Map();
   const wealth = (s) => Math.max(0, +s.gold || 0) + Math.max(0, +(s.bank && s.bank.dep) || 0);
@@ -389,12 +413,12 @@ function http(app, { store, auth, accounts }) {
   }
   ALERT.add = alertAdd;
   app.get('/api/rpg/admin/alerts', wrap(async (_req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const d = await store.get(ALD); return { body: { list: ((d && d.list) || []).slice().reverse() } };
   }));
   // 관리자 전용: 모든 유저의 전체 재산(주머니 골드 + 은행 예금 - 빚) 순위
   app.get('/api/rpg/admin/wealth', wrap(async (_req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const rows = (await store.listAll()).filter((d) => d && typeof d.id === 'string' && d.id.startsWith('__rpg:') && d.save && typeof d.save === 'object').map((d) => {
       const S = d.save, B = S.bank && typeof S.bank === 'object' ? S.bank : {}; const gold = Math.round(num(S.gold, 0, 1e13)), dep = Math.round(num(B.dep, 0, 1e13)), loan = Math.round(num(B.loan, 0, 1e13));
       const homes = S.homes && typeof S.homes === 'object' ? Object.keys(S.homes).slice(0, 20).map(word) : [], veh = Array.isArray(S.veh) ? S.veh.slice(0, 20).map(word) : [];
@@ -405,7 +429,7 @@ function http(app, { store, auth, accounts }) {
     return { body: { list: top, total: rows.length, sum: rows.reduce((x, r) => x + r.tot, 0) } };
   }));
   app.post('/api/rpg/admin/alerts/clear', wrap(async (_req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     await store.txn([ALD], (m) => { m[ALD] = { id: ALD, list: [] }; }); return { body: { ok: true } };
   }));
 
@@ -527,12 +551,12 @@ function http(app, { store, auth, accounts }) {
   });
   // 관리자: 신고 목록
   app.get('/api/rpg/admin/reports', wrap(async (_req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const d = await store.get(REPORT_ID); return { body: { list: (d && d.list) || [] } };
   }));
   // 관리자: 계정 조회 (비밀번호는 돌려주지 않음) + 비밀번호 재설정
   app.get('/api/rpg/admin/lookup', wrap(async (req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const q = String((req.query && req.query.q) || '').slice(0, 40);
     return { body: { list: await accounts.adminFind(q) } };
   }));
@@ -577,12 +601,12 @@ function http(app, { store, auth, accounts }) {
     return { body: { ok: true, live: GIFT.fn ? GIFT.fn(uid, g) : 0 } };
   }));
   app.get('/api/rpg/admin/codes', wrap(async (_req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const d = (await store.get(CODES)) || {}, C = d.codes || {};
     return { body: { list: Object.keys(C).map((c) => ({ code: c, n: (C[c].users || []).length, max: C[c].max || 0, end: C[c].end || 0, t: C[c].t || 0 })).sort((a, b) => b.t - a.t) } };
   }));
   app.post('/api/rpg/admin/code', wrap(async (req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const b = req.body || {}, A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     const c = codeKey(b.code) || Array.from({ length: 8 }, () => A[Math.floor(Math.random() * A.length)]).join('');
     if (!/^[\p{L}\p{N}]{2,20}$/u.test(c)) return { status: 400, body: { error: 'bad_code' } };
@@ -598,13 +622,13 @@ function http(app, { store, auth, accounts }) {
     return err ? { status: 400, body: { error: err } } : { body: { ok: true, code: c } };
   }));
   app.post('/api/rpg/admin/codedel', wrap(async (req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const c = codeKey(req.body && req.body.code);
     await store.txn([CODES], (m) => { const d = m[CODES]; if (codeGet(d, c)) { delete d.codes[c]; m[CODES] = d; } });
     return { body: { ok: true } };
   }));
   app.post('/api/rpg/admin/give', wrap(async (req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const b = req.body || {};
     const user = String(b.user || '').normalize('NFC').trim().toLowerCase();
     if (!user) return { status: 400, body: { error: 'bad_user' } };
@@ -620,7 +644,7 @@ function http(app, { store, auth, accounts }) {
   }));
   // 관리자: 유저 인벤토리 보기 (마지막으로 저장된 상태)
   app.get('/api/rpg/admin/inv', wrap(async (req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const user = String((req.query && req.query.user) || '').normalize('NFC').trim().toLowerCase();
     const to = 'u-' + user; const d = await store.get(docId(to)); const s = d && d.save;
     if (!s) return { body: { none: 1 } };
@@ -629,11 +653,11 @@ function http(app, { store, auth, accounts }) {
   }));
   // 관리자: 수업 시간 잠금 설정 (켜기/끄기, 들어올 수 있는 사람)
   app.get('/api/rpg/admin/school', wrap(async (_req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     await schoolLoad(store); return { body: { on: SCHOOL.on, allow: SCHOOL.allow, now: schoolNow() } };
   }));
   app.post('/api/rpg/admin/school', wrap(async (req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     await schoolLoad(store); const b = req.body || {};
     if (typeof b.on === 'boolean') SCHOOL.on = b.on;
     if (b.add) {
@@ -671,7 +695,7 @@ function http(app, { store, auth, accounts }) {
   }));
   // 관리자: 특정 집(예: 대저택)을 가진 사람의 골드·은행·집·탈것 몰수 (되돌릴 수 있게 '__seize'에 백업)
   app.post('/api/rpg/admin/seize', wrap(async (req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const hf = word(String((req.body && req.body.home) || '')); if (!hf) return { status: 400, body: { error: 'bad_home' } };
     const ids = (await store.listAll()).filter((d) => d && typeof d.id === 'string' && d.id.startsWith('__rpg:') && d.uid !== ADMIN_ID && d.save && d.save.homes && typeof d.save.homes === 'object' && d.save.homes[hf]).map((d) => d.id);
     const done = [], SZ = '__seize', now = Date.now();
@@ -723,15 +747,17 @@ function http(app, { store, auth, accounts }) {
   }
   setTimeout(() => { stripOnce(); }, 8000);
   app.post('/api/rpg/admin/logoutall', wrap(async (req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const user = String((req.body && req.body.user) || '').normalize('NFC').trim().toLowerCase();
+    if (uid !== ADMIN_ID && 'u-' + user === ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
     if (!user || !(await accounts.raw('u-' + user))) return { status: 400, body: { error: 'no_account' } };
     await logoutAll('u-' + user); return { body: { ok: true } };
   }));
   app.post('/api/rpg/admin/resetpw', wrap(async (req, uid) => {
-    if (uid !== ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
+    if (!isAdm(uid)) return { status: 403, body: { error: 'forbidden' } };
     const user = String((req.body && req.body.user) || '').normalize('NFC').trim().toLowerCase();
     const pw = String((req.body && req.body.pw) || '');
+    if (uid !== ADMIN_ID && 'u-' + user === ADMIN_ID) return { status: 403, body: { error: 'forbidden' } };
     if (!user) return { status: 400, body: { error: 'bad_user' } };
     const r = await accounts.adminSetPw('u-' + user, pw);
     if (r.error) return { status: 400, body: r };
@@ -1553,7 +1579,7 @@ function attach(io, { auth, accounts, store }) {
     // 관리자 공지: 접속한 모든 사람 화면 위에 5초 동안 크게 띄운다
     socket.emit('signs', signs);
     socket.on('sign:set', async (d) => {
-      if (uid !== ADMIN_ID || !d || !SIGN_MAPS.includes(d.m)) return;
+      if (!isAdm(uid) || !d || !SIGN_MAPS.includes(d.m)) return;
       const t = String(d.t || '').replace(/[\u0000-\u0009\u000b-\u001f]/g, ' ').split('\n').slice(0, 6).map((x) => x.slice(0, 40)).join('\n').trim().slice(0, 200);
       signs = { ...signs, [d.m]: { ...(signs[d.m] || {}), t, by: (socket.data.p && socket.data.p[1]) || '관리자', at: Date.now() } };
       await signSave();
@@ -1571,7 +1597,7 @@ function attach(io, { auth, accounts, store }) {
     });
     socket.on('sign:del', async (d) => {
       if (!d || !SIGN_MAPS.includes(d.m)) return;
-      const who = d.u && uid === ADMIN_ID ? String(d.u) : uid;
+      const who = d.u && isAdm(uid) ? String(d.u) : uid;
       const S = signs[d.m]; if (!S || !S.c || !S.c[who]) return;
       const c = { ...S.c }; delete c[who]; signs = { ...signs, [d.m]: { ...S, c } }; await signSave();
     });
@@ -1598,7 +1624,7 @@ function attach(io, { auth, accounts, store }) {
     socket.on('ride:off', () => { if (socket.data.ride) { const dr = byUid.get(socket.data.ride); socket.data.ride = null; if (dr) dr.emit('tr:msg', ((socket.data.p && socket.data.p[1]) || '누군가') + ' 님이 내렸어요'); } });
     // 경찰봉: 맞은 사람을 파출소 감옥에 30초 가둔다 (관리자 · 이태희 계정만)
     socket.on('jail', (d) => {
-      if (!(uid === ADMIN_ID || socket.data.nick === '이태희') || !d) return;
+      if (!(isAdm(uid) || socket.data.nick === '이태희') || !d) return;
       const t = byUid.get(String(d.to || '')); if (!t || t === socket || t.data.room !== socket.data.room) return;
       const now = Date.now(); if (now - (t.data.jailT || 0) < 31000) return; t.data.jailT = now;
       t.data.ride = null; t.emit('jailed', { by: (socket.data.p && socket.data.p[1]) || '경찰', s: 30 });
@@ -1606,7 +1632,7 @@ function attach(io, { auth, accounts, store }) {
     });
     { const E = evtOf(socket.data.ch); if (E.on) socket.emit('evt', { on: 1, stage: E.stage }); }
     if (pigOn()) socket.emit('pig', pigInfo());
-    socket.on('evt:pig', (d) => { if (uid !== ADMIN_ID) return; const s = Math.round(+(d && d.s) || 0); if (s > 0) pigStart(Math.max(10, Math.min(600, s))); else pigStop(); }); // 황금 돼지: 관리자만 열고 닫는다
+    socket.on('evt:pig', (d) => { if (!isAdm(uid)) return; const s = Math.round(+(d && d.s) || 0); if (s > 0) pigStart(Math.max(10, Math.min(600, s))); else pigStop(); }); // 황금 돼지: 관리자만 열고 닫는다
     socket.on('evt:dmg', (v) => { // 이벤트 슬라임에게 준 피해 (기여도)
       const E = evtOf(socket.data.ch); if (!E.on || socket.data.map !== 'village') return; const now = Date.now(); if (now - (socket.data.evdT || 0) < 700) return; socket.data.evdT = now;
       const n = Math.max(0, Math.min(2e7, Number(v) || 0)); if (!n) return; E.contrib.set(uid, (E.contrib.get(uid) || 0) + n); E.names.set(uid, (socket.data.p && socket.data.p[1]) || socket.data.nick || '?');
@@ -1629,15 +1655,15 @@ function attach(io, { auth, accounts, store }) {
     });
     socket.on('admin:spawn', (d) => { // 관리자: /드래곤 — 지금 있는 맵의 방장에게 드래곤을 소환하게 한다
       const NM = { lich: '리치 모르간', leviathan: '레비아탄', dragon: '화염 드래곤', anubis: '아누비스', yeti: '예티', spider: '거대 거미 아라크네', raidboss: '심연의 군주', tiger: '백호', titan: '태고의 골렘', fangel: '타락한 수호자', cerb: '케르베로스', fallen: '타락천사', orbis: '오르비스', neva: '서리 여제 네바', iris: '프리즘의 여왕 이리스', nbclock: '태엽 거인', nbmush: '버섯 대왕', nbship: '유령선', nbturt: '용암 거북', nbfox: '구미호' };
-      if (uid !== ADMIN_ID || !d || typeof d.t !== 'string' || (d.t !== 'clear' && !Object.prototype.hasOwnProperty.call(NM, d.t))) return; const m = socket.data.room; if (!m) return;
+      if (!isAdm(uid) || !d || typeof d.t !== 'string' || (d.t !== 'clear' && !Object.prototype.hasOwnProperty.call(NM, d.t))) return; const m = socket.data.room; if (!m) return;
       if (!socket.data.idle) pickHost(m, uid); // 관리자가 소환하면 관리자가 방장이 되어 그 몬스터를 직접 맡는다
       const h = byUid.get(hosts.get(m)); const tgt = h && h.data.room === m ? h : socket;
       setTimeout(() => tgt.emit('admin:spawn', { t: d.t, m: baseOf(m), x: Math.round(num(d.x, 0, 200000)), y: Math.round(num(d.y, 0, 200000)) }), 400);
       ns.to('m:' + m).emit('tr:msg', d.t === 'clear' ? '관리자가 소환한 보스를 돌려보냈어요' : '관리자가 보스 「' + NM[d.t] + '」 소환!');
     });
-    socket.on('evt:admin', (d) => { if (uid !== ADMIN_ID) return; const ch = socket.data.ch; if (d === 'start' && !evtOf(ch).on) evtStart(ch); if (d === 'stop') evtEnd(ch, false); }); // 관리자 테스트용
+    socket.on('evt:admin', (d) => { if (!isAdm(uid)) return; const ch = socket.data.ch; if (d === 'start' && !evtOf(ch).on) evtStart(ch); if (d === 'stop') evtEnd(ch, false); }); // 관리자 테스트용
     socket.on('ann', (t) => {
-      if (uid !== ADMIN_ID) return;
+      if (!isAdm(uid)) return;
       const now = Date.now(); if (now - (socket.data.annT || 0) < 3000) return; socket.data.annT = now;
       const msg = String(t || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 60); if (!msg) return;
       ns.emit('ann', { t: msg, by: (socket.data.p && socket.data.p[1]) || '관리자' });
@@ -1655,24 +1681,24 @@ function attach(io, { auth, accounts, store }) {
     // 관리자: 신고 목록 · 처리 · 채팅 금지 · 정지
     // 관리자: 오늘 접속한 사람 수와 지금 플레이 중인 사람 목록
     socket.on('adm:who', () => {
-      if (uid !== ADMIN_ID) return;
+      if (!isAdm(uid)) return;
       const day = kstDay(); if (TODAY.day !== day) { TODAY.day = day; TODAY.m.clear(); }
       const online = []; for (const q of byUid.values()) { const p = q.data.p; online.push({ nick: q.data.nick || '', name: p ? p[1] : '', lv: p ? p[5] : 0, cls: p ? p[3] : '', ch: q.data.ch || 0, map: q.data.map || '', idle: q.data.idle ? 1 : 0 }); }
       online.sort((a, b) => b.lv - a.lv);
       socket.emit('adm:who', { today: TODAY.m.size, todayList: [...TODAY.m.values()].slice(-300), online });
     });
     socket.on('adm:reps', async () => {
-      if (uid !== ADMIN_ID) return; await sancLoad(store);
+      if (!isAdm(uid)) return; await sancLoad(store);
       const d = await store.get(REPORT_ID); const list = ((d && d.list) || []).slice(0, 100);
       socket.emit('adm:reps', { list, sanc: Object.entries(SANC).filter(([u]) => banLeft(u) || muteLeft(u)).map(([u, x]) => ({ u, name: x.name, why: x.why, mute: muteLeft(u), ban: banLeft(u) })) });
     });
     socket.on('adm:done', async (d) => {
-      if (uid !== ADMIN_ID || !d) return; const at = +d.at;
+      if (!isAdm(uid) || !d) return; const at = +d.at;
       try { await store.txn([REPORT_ID], (m) => { const x = m[REPORT_ID]; if (x && x.list) x.list = x.list.filter((r) => r.at !== at); }); } catch (e) {}
       socket.emit('tr:msg', '✅ 신고를 처리 완료했어요');
     });
     socket.on('adm:sanc', async (d) => {
-      if (uid !== ADMIN_ID || !d) return; await sancLoad(store);
+      if (!isAdm(uid) || !d) return; await sancLoad(store);
       const to = String(d.to || '').slice(0, 60), kind = String(d.kind || ''), min = Math.max(0, Math.min(5256000, +d.min || 0));
       if (!to || to === ADMIN_ID) return;
       const x = SANC[to] || {}; x.name = String(d.name || x.name || '?').slice(0, 12); x.why = String(d.why || '').slice(0, 30);
