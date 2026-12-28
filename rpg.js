@@ -11,7 +11,7 @@ const ORIGINS = (process.env.RPG_ORIGINS || 'https://skmoon8603-cloud.github.io'
 const MAX_SAVE = 600000; // 예전 24000 은 가방이 큰 캐릭터의 저장을 조용히 거절해서 레벨이 되돌아갔다
 const ADMIN_ID = process.env.ADMIN_ID || 'u-skmoon'; // 관리자 계정 (RPG에서 관리자 보상을 받는다)
 // 추가 관리자: 관리자 기능만 쓸 수 있다 (레벨·골드·아이템·저장 규칙은 보통 유저와 같다). 처음 켜질 때 한 번만 찾아서 계정 번호로 묶어 두므로, 나중에 같은 닉네임을 써도 관리자가 되지 않는다
-const SUB = { nick: 'genius 개발자', until: Date.parse('2026-12-28T23:16:00+09:00'), doc: '__rpgadm2', id: '', p: null };
+const SUB = { nick: 'genius', until: Date.parse('2026-12-28T23:16:00+09:00'), doc: '__rpgadm2b', id: '', p: null };
 const isAdm = (uid) => uid === ADMIN_ID || (!!SUB.id && uid === SUB.id);
 function subLoad(store, note) {
   if (SUB.p || !store) return SUB.p;
@@ -19,8 +19,7 @@ function subLoad(store, note) {
     const d = await store.get(SUB.doc); if (d) { SUB.id = d.uid || ''; return; }
     const nm = (x) => String(x || '').normalize('NFC').toLowerCase().replace(/\s+/g, ''), want = nm(SUB.nick), all = await store.listAll();
     const acc = all.filter((a) => a && typeof a.id === 'string' && !a.id.startsWith('__') && a.id !== ADMIN_ID && (+a.created || 0) < SUB.until);
-    let hit = acc.filter((a) => nm(a.nickSet && a.nick ? a.nick : a.id.startsWith('u-') ? a.id.slice(2) : a.nick) === want && (+a.nickAt || 0) < SUB.until).map((a) => a.id);
-    if (!hit.length) { const ok = new Set(acc.map((a) => a.id)); hit = all.filter((x) => x && typeof x.id === 'string' && x.id.startsWith('__rpg:') && ok.has(x.uid) && x.save && nm(x.save.name) === want).map((x) => x.uid); }
+    const hit = acc.filter((a) => a.id === 'u-' + want || (a.nickSet && nm(a.nick) === want && (+a.nickAt || 0) < SUB.until)).map((a) => a.id); // 아이디나 닉네임이 정확히 같은 계정이 하나일 때만
     const uid = hit.length === 1 ? hit[0] : '';
     await store.txn([SUB.doc], (m) => { m[SUB.doc] = { id: SUB.doc, uid, t: Date.now() }; }); SUB.id = uid;
     console.log('[rpg] 추가 관리자', uid ? '찾음' : '못 찾음 ' + hit.length);
